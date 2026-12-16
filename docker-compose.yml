@@ -1,0 +1,100 @@
+#==============================================================================
+# OBSERVABILITY INCIDENT LAB COMPOSE STACK (OpenMU version)
+#==============================================================================
+
+services:
+  # --- OpenMU game server (all-in-one: connect, login, game, chat, admin panel) ---
+  openmu-startup:
+    image: munique/openmu:latest
+    container_name: incident-lab-openmu
+    restart: unless-stopped
+    ports:
+      - "8080:8080"       # Admin panel / health endpoint
+      # Game related ports of a freshly initialized database - see
+      # https://github.com/MUnique/OpenMU/blob/master/docs-website/docs/reference/ports.md
+      # (older OpenMU versions used 55901/55902/55980 instead of 45901/45902/45980)
+      - "44405:44405"     # Connect server (original client)
+      - "44406:44406"     # Connect server (open source client)
+      - "45901:45901"     # Game server 1
+      - "45902:45902"     # Game server 2
+      - "45903:45903"     # Game server 3
+      - "45904:45904"     # Game server 4
+      - "45905:45905"     # Game server 5
+      - "45906:45906"     # Game server 6
+      - "45980:45980"     # Chat server
+    environment:
+      DB_HOST: ${DB_HOST:-database}
+      DB_ADMIN_USER: ${DB_ADMIN_USER:-postgres}
+      DB_ADMIN_PW: ${DB_ADMIN_PW:-admin}
+      ASPNETCORE_URLS: http://+:8080
+      # Report 127.0.0.1 to clients instead of asking an external API for the public IP.
+      RESOLVE_IP: loopback
+      # Telemetry export is only enabled when this variable is set; all other standard
+      # OTEL_* variables (OTEL_SERVICE_NAME, OTEL_EXPORTER_OTLP_PROTOCOL, ...) apply, too.
+      # Note the '-': an explicitly empty value switches export off (scenario 7) instead of
+      # falling back to the default.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://otel-lgtm:4317}
+      # Bootstrap admin panel user. Without it the panel is reachable without a login
+      # until the first user is created in the panel itself.
+      OPENMU_ADMIN_USER: ${OPENMU_ADMIN_USER:-admin}
+      OPENMU_ADMIN_PASSWORD: ${OPENMU_ADMIN_PASSWORD:-openmu}
+    volumes:
+      - adminpanel-keys:/app/data-protection-keys
+    working_dir: /app/
+    depends_on:
+      database:
+        condition: service_healthy
+      otel-lgtm:
+        condition: service_started
+
+  # --- PostgreSQL (OpenMU dependency) ---
+  database:
+    image: postgres:18
+    container_name: incident-lab-db
+    restart: unless-stopped
+    environment:
+      # These must match DB_ADMIN_USER / DB_ADMIN_PW / Database of the OpenMU connection
+      # settings; POSTGRES_* only take effect when the dbdata volume is created.
+      POSTGRES_PASSWORD: ${DB_ADMIN_PW:-admin}
+      POSTGRES_DB: ${DB_NAME:-openmu}
+      POSTGRES_USER: ${DB_ADMIN_USER:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      # postgres:18 keeps its data in a version specific sub directory below this path.
+      - dbdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_ADMIN_USER:-postgres} -d ${DB_NAME:-openmu}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # --- Observability backend: OTel Collector + Loki + Prometheus + Tempo + Grafana ---
+  otel-lgtm:
+    image: grafana/otel-lgtm:0.35.0
+    container_name: incident-lab-lgtm
+    restart: unless-stopped
+    ports:
+      - "3000:3000"       # Grafana (anonymous access with the Admin role by default)
+      - "4317:4317"       # OTLP gRPC
+      - "4318:4318"       # OTLP HTTP
+    volumes:
+      - otel-lgtm-data:/data
+
+  # --- Optional: Toxiproxy for fault injection (see scenario 4 in the readme) ---
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.5.0
+    container_name: incident-lab-toxiproxy
+    restart: unless-stopped
+    ports:
+      - "8474:8474"            # Toxiproxy API
+      # Proxy port for the OpenMU admin panel (created in scenario 4). Bound to IPv4
+      # explicitly: the proxy listens on 0.0.0.0 only, and a published IPv6 port would
+      # answer 'empty reply' on http://[::1]:8475.
+      - "127.0.0.1:8475:8475"
+
+volumes:
+  adminpanel-keys:
+  dbdata:
+  otel-lgtm-data:

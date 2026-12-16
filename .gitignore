@@ -1,0 +1,9 @@
+# Local overrides (see .env.example)
+.env
+
+# Python / tool caches
+__pycache__/
+.ruff_cache/
+
+# Raw exports of the health/triage tooling
+data/
